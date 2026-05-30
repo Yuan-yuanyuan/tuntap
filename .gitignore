@@ -1,0 +1,16 @@
+# 编译产物
+tuntap.exe
+*.exe
+
+# 日志
+*.log
+
+# wintun dll（用户自行下载）
+wintun.dll
+
+# 配置文件（含敏感信息）
+config.yaml
+
+# IDE
+.idea/
+.vscode/

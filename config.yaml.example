@@ -1,0 +1,54 @@
+tun:
+  name: "tuntap0"          # 虚拟网卡名称
+  ip: "10.8.0.100/24"      # 自定义虚拟网卡 IP（服务端会看到这个 IP）
+  mtu: 1500
+
+proxy:
+  type: http               # http 或 socks5
+  addr: "192.168.1.1:8080" # 代理地址
+  # username: ""           # 可选，代理用户名
+  # password: ""           # 可选，代理密码
+
+dns:
+  listen: "127.0.0.1:5353" # 本地 DNS 劫持监听地址
+  servers:
+    - "8.8.8.8:53"
+    - "1.1.1.1:53"
+
+log:
+  level: "info"
+  file: "tuntap.log"       # 留空则输出到 stderr
+
+# 规则（按顺序匹配，第一条命中即生效）
+# 格式：TYPE,VALUE,ACTION
+# TYPE:
+#   IP-CIDR        - IP 段匹配
+#   DOMAIN         - 精确域名匹配
+#   DOMAIN-SUFFIX  - 域名后缀匹配（含子域名）
+#   DOMAIN-KEYWORD - 域名关键词匹配
+#   FINAL          - 默认规则（放最后）
+# ACTION:
+#   PROXY  - 走代理
+#   DIRECT - 直连
+#   BLOCK  - 拦截（TCP 断开，DNS 返回 NXDOMAIN）
+rules:
+  # 内网直连
+  - "IP-CIDR,10.0.0.0/8,DIRECT"
+  - "IP-CIDR,172.16.0.0/12,DIRECT"
+  - "IP-CIDR,192.168.0.0/16,DIRECT"
+  - "IP-CIDR,127.0.0.0/8,DIRECT"
+
+  # 黑名单（拦截广告/追踪）
+  - "DOMAIN-SUFFIX,ads.google.com,BLOCK"
+  - "DOMAIN-SUFFIX,doubleclick.net,BLOCK"
+  - "DOMAIN,tracking.example.com,BLOCK"
+
+  # 白名单（直连）
+  - "DOMAIN-SUFFIX,cn,DIRECT"
+  - "DOMAIN-SUFFIX,baidu.com,DIRECT"
+  - "DOMAIN-SUFFIX,qq.com,DIRECT"
+  - "DOMAIN-SUFFIX,weixin.qq.com,DIRECT"
+  - "DOMAIN-SUFFIX,aliyun.com,DIRECT"
+
+  # 其余走代理
+  - "FINAL,PROXY"
