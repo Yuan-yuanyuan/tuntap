@@ -13,8 +13,9 @@ import (
 
 // Resolver DNS 解析器，带缓存
 type Resolver struct {
-	servers []string
-	cache   sync.Map // domain -> cacheEntry
+	servers    []string
+	cache      sync.Map // domain -> cacheEntry
+	localAddr  string   // 绑定的本地 IP（物理网卡 IP），避免 DNS 查询进 TUN
 }
 
 type cacheEntry struct {
@@ -22,8 +23,8 @@ type cacheEntry struct {
 	expires time.Time
 }
 
-func NewResolver(servers []string) *Resolver {
-	return &Resolver{servers: servers}
+func NewResolver(servers []string, localAddr string) *Resolver {
+	return &Resolver{servers: servers, localAddr: localAddr}
 }
 
 // Resolve 解析域名，返回 IP 列表
@@ -94,6 +95,10 @@ func (r *Resolver) queryUpstream(ctx context.Context, domain string) ([]net.IP, 
 
 func (r *Resolver) queryServer(ctx context.Context, server string, query []byte) ([]net.IP, uint32, error) {
 	d := net.Dialer{}
+	// 绑定物理网卡 IP，让 DNS 查询直接走物理网卡，不进 TUN
+	if r.localAddr != "" {
+		d.LocalAddr = &net.UDPAddr{IP: net.ParseIP(r.localAddr)}
+	}
 	conn, err := d.DialContext(ctx, "udp", server)
 	if err != nil {
 		return nil, 0, err

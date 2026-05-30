@@ -119,7 +119,8 @@ func runProxy(ctx context.Context, cfgPath string) error {
 	// 启动前检测物理网卡信息（TUN 未启动，路由表干净）
 	physicalIP := detectPhysicalIP()
 	physicalGateway := detectPhysicalGateway()
-	log.Printf("[main] physical: IP=%s gateway=%s", physicalIP, physicalGateway)
+	physicalIface := detectIfaceByIP(physicalIP)
+	log.Printf("[main] physical: IP=%s gateway=%s iface=%s", physicalIP, physicalGateway, physicalIface)
 
 	// baseDialer 绑定物理网卡 IP，确保 DIRECT 流量不走 TUN
 	var baseDialer *net.Dialer
@@ -152,7 +153,7 @@ func runProxy(ctx context.Context, cfgPath string) error {
 	log.Printf("[main] proxy: %s://%s", cfg.Proxy.Type, proxyAddr)
 
 	// 初始化 DNS
-	resolver := dns.NewResolver(cfg.DNS.Servers)
+	resolver := dns.NewResolver(cfg.DNS.Servers, physicalIP)
 	dnsServ := dns.NewServer(cfg.DNS.Listen, resolver, engine)
 
 	// 解析代理 IP（用重定向后的地址，确保 tun 层 host route 和实际连接地址一致）
@@ -209,6 +210,14 @@ func runProxy(ctx context.Context, cfgPath string) error {
 	// proxy 已重定向到 127.0.0.1，只需恢复 loopback 路由即可（毫秒级，无感）
 	restoreLoopback()
 
+	// 全量路由模式：把物理网卡 DNS 改成 127.0.0.1
+	// handleUDP 监听 127.0.0.1:53，做真实解析并缓存 IP→域名 映射
+	if physicalIface != "" {
+		exec.Command("netsh", "interface", "ip", "set", "dns",
+			"name="+physicalIface, "source=static", "addr=127.0.0.1").CombinedOutput()
+		log.Printf("[main] physical NIC DNS set to 127.0.0.1")
+	}
+
 	// 添加防火墙规则放行 DNS 端口
 	if _, port, err := net.SplitHostPort(cfg.DNS.Listen); err == nil {
 		exec.Command("netsh", "advfirewall", "firewall", "add", "rule",
@@ -224,6 +233,13 @@ func runProxy(ctx context.Context, cfgPath string) error {
 
 	// 删除防火墙规则
 	exec.Command("netsh", "advfirewall", "firewall", "delete", "rule", "name=tuntap-dns").CombinedOutput()
+
+	// 恢复物理网卡 DNS 为 DHCP
+	if physicalIface != "" {
+		exec.Command("netsh", "interface", "ip", "set", "dns",
+			"name="+physicalIface, "source=dhcp").CombinedOutput()
+		log.Printf("[main] physical NIC DNS restored to DHCP")
+	}
 
 	// 退出后恢复 loopback 路由
 	restoreLoopback()

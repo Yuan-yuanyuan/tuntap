@@ -1,54 +1,59 @@
 tun:
-  name: "tuntap0"          # 虚拟网卡名称
-  ip: "10.8.0.100/24"      # 自定义虚拟网卡 IP（服务端会看到这个 IP）
+  name: "tuntap0"
+  ip: "10.8.0.100/24"
   mtu: 1500
 
 proxy:
-  type: http               # http 或 socks5
-  addr: "192.168.1.1:8080" # 代理地址
-  # username: ""           # 可选，代理用户名
-  # password: ""           # 可选，代理密码
+  type: http
+  addr: "127.0.0.1:10808"   # 本地 v2ray/clash HTTP 代理地址
+  bypass_domains:
+    - cloud.yuanyuan.us.ci   # 代理节点域名，启动时解析 IP 加入直连
 
 dns:
-  listen: "127.0.0.1:5353" # 本地 DNS 劫持监听地址
+  listen: "0.0.0.0:15353"
   servers:
-    - "8.8.8.8:53"
-    - "1.1.1.1:53"
+    - "114.114.114.114"
+    - "8.8.8.8"
 
 log:
   level: "info"
-  file: "tuntap.log"       # 留空则输出到 stderr
+  file: "tuntap.log"
 
-# 规则（按顺序匹配，第一条命中即生效）
-# 格式：TYPE,VALUE,ACTION
-# TYPE:
-#   IP-CIDR        - IP 段匹配
-#   DOMAIN         - 精确域名匹配
-#   DOMAIN-SUFFIX  - 域名后缀匹配（含子域名）
-#   DOMAIN-KEYWORD - 域名关键词匹配
-#   FINAL          - 默认规则（放最后）
-# ACTION:
-#   PROXY  - 走代理
-#   DIRECT - 直连
-#   BLOCK  - 拦截（TCP 断开，DNS 返回 NXDOMAIN）
+# ============================================================
+# 模式选择（三选一，取消注释对应的 rule_files 和 FINAL 行）
+# ============================================================
+
+# 【模式一：智能分流】国内直连，国外代理（推荐）
+rule_files:
+  - "rules/proxy-domain.txt"   # 强制代理的域名（优先级高，放前面）
+  - "rules/cn-domain.txt"      # 国内域名直连
+  - "rules/cn-ip.txt"          # CN IP 段直连
+
+# 【模式二：全局代理】所有流量走代理（注释掉上面的 rule_files，取消注释下面）
+# rule_files: []
+
+# 【模式三：全局直连】所有流量直连（调试用）
+# rule_files:
+#   - "rules/cn-ip.txt"
+
 rules:
+  # 代理服务器本身直连（防止代理流量再次进入 TUN）
+  - "IP-CIDR,127.0.0.1/32,DIRECT"
+
   # 内网直连
   - "IP-CIDR,10.0.0.0/8,DIRECT"
   - "IP-CIDR,172.16.0.0/12,DIRECT"
   - "IP-CIDR,192.168.0.0/16,DIRECT"
-  - "IP-CIDR,127.0.0.0/8,DIRECT"
 
-  # 黑名单（拦截广告/追踪）
-  - "DOMAIN-SUFFIX,ads.google.com,BLOCK"
-  - "DOMAIN-SUFFIX,doubleclick.net,BLOCK"
-  - "DOMAIN,tracking.example.com,BLOCK"
+  # v2ray 节点直连（填写你的节点 IP）
+  # - "IP-CIDR,x.x.x.x/32,DIRECT"
 
-  # 白名单（直连）
-  - "DOMAIN-SUFFIX,cn,DIRECT"
-  - "DOMAIN-SUFFIX,baidu.com,DIRECT"
-  - "DOMAIN-SUFFIX,qq.com,DIRECT"
-  - "DOMAIN-SUFFIX,weixin.qq.com,DIRECT"
-  - "DOMAIN-SUFFIX,aliyun.com,DIRECT"
+  # 自定义直连域名
+  - "DOMAIN-SUFFIX,yuanyuan.us.ci,DIRECT"
+  - "DOMAIN-SUFFIX,whtjdasha.com,DIRECT"
 
-  # 其余走代理
+  # 自定义代理域名
+  # - "DOMAIN-SUFFIX,example.com,PROXY"
+
+  # 兜底规则（智能分流/全局代理用 PROXY，全局直连用 DIRECT）
   - "FINAL,PROXY"

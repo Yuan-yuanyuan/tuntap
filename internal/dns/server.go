@@ -4,22 +4,21 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"log"
 	"net"
 	"strings"
-	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 	"tuntap/internal/rules"
 )
 
 // Server DNS 劫持服务器
-// 监听 UDP，拦截 DNS 查询，根据规则决定是否允许解析
+// fake-ip 模式：所有域名返回 198.18.0.0/15 段的假 IP，TUN 只需覆盖这个段
 type Server struct {
 	listen   string
 	resolver *Resolver
 	engine   *rules.Engine
-	// domain -> IP 的反向映射，用于 TUN 层根据 IP 找回域名
-	ipToHost map[string]string
+	pool     *FakeIPPool
 }
 
 func NewServer(listen string, resolver *Resolver, engine *rules.Engine) *Server {
@@ -27,19 +26,18 @@ func NewServer(listen string, resolver *Resolver, engine *rules.Engine) *Server 
 		listen:   listen,
 		resolver: resolver,
 		engine:   engine,
-		ipToHost: make(map[string]string),
+		pool:     NewFakeIPPool(),
 	}
 }
 
-// LookupHost 根据 IP 反查域名（TUN 层使用）
+// LookupHost 根据 fake-ip 反查域名（TUN 层使用）
 func (s *Server) LookupHost(ip string) (string, bool) {
-	v, ok := s.ipToHost[ip]
-	return v, ok
+	return s.pool.LookupHost(ip)
 }
 
-// StoreMapping 存储 IP -> 域名映射（供 TUN 层写入）
-func (s *Server) StoreMapping(ip, domain string) {
-	s.ipToHost[ip] = domain
+// Pool 返回 fake-ip 地址池（TUN 层用于获取子网范围）
+func (s *Server) Pool() *FakeIPPool {
+	return s.pool
 }
 
 func (s *Server) Run(ctx context.Context) error {
@@ -69,6 +67,11 @@ func (s *Server) Run(ctx context.Context) error {
 	}
 }
 
+// ServeQuery 处理一个 DNS 查询包并写回响应（供 TUN 层 UDP/53 handler 调用）
+func (s *Server) ServeQuery(ctx context.Context, pc net.PacketConn, addr net.Addr, data []byte) {
+	s.handleQuery(ctx, pc, addr, data)
+}
+
 func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Addr, data []byte) {
 	var msg dnsmessage.Message
 	if err := msg.Unpack(data); err != nil {
@@ -81,6 +84,9 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 	q := msg.Questions[0]
 	domain := strings.ToLower(strings.TrimSuffix(q.Name.String(), "."))
 
+	// 记录 DNS 查询日志
+	log.Printf("[dns] query: %s (type=%v) from %s", domain, q.Type, addr)
+
 	resp := dnsmessage.Message{
 		Header: dnsmessage.Header{
 			ID:                 msg.Header.ID,
@@ -91,35 +97,39 @@ func (s *Server) handleQuery(ctx context.Context, pc net.PacketConn, addr net.Ad
 		Questions: msg.Questions,
 	}
 
-	// 检查规则
-	action := s.engine.MatchDomain(domain)
-	if action == rules.ActionBlock {
-		// 黑名单：返回 NXDOMAIN
+	// 只处理 A 记录
+	if q.Type != dnsmessage.TypeA {
 		resp.Header.RCode = dnsmessage.RCodeNameError
 		packed, _ := resp.Pack()
 		pc.WriteTo(packed, addr)
 		return
 	}
 
-	// 正常解析
-	ctx2, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-
-	ips, err := s.resolver.Resolve(ctx2, domain)
-	if err != nil || len(ips) == 0 {
-		resp.Header.RCode = dnsmessage.RCodeServerFailure
+	// 黑名单：返回 NXDOMAIN
+	action := s.engine.MatchDomain(domain)
+	if action == rules.ActionBlock {
+		resp.Header.RCode = dnsmessage.RCodeNameError
 		packed, _ := resp.Pack()
 		pc.WriteTo(packed, addr)
 		return
 	}
 
-	// 记录 IP -> 域名 映射
-	for _, ip := range ips {
-		s.ipToHost[ip.String()] = domain
+	// 做真实 DNS 解析，缓存 IP→域名 映射，供 TUN 层规则匹配使用
+	realIPs, err := s.resolver.Resolve(ctx, domain)
+	if err != nil || len(realIPs) == 0 {
+		resp.Header.RCode = dnsmessage.RCodeNameError
+		packed, _ := resp.Pack()
+		pc.WriteTo(packed, addr)
+		return
 	}
 
-	// 构造 A 记录响应
-	for _, ip := range ips {
+	// 缓存所有解析到的 IP → 域名 映射
+	for _, ip := range realIPs {
+		s.pool.StoreMapping(ip.String(), domain)
+	}
+	log.Printf("[dns] real: %s -> %v", domain, realIPs)
+
+	for _, ip := range realIPs {
 		ip4 := ip.To4()
 		if ip4 == nil {
 			continue
@@ -186,12 +196,11 @@ func BuildDNSResponse(query []byte, ips []net.IP) ([]byte, error) {
 
 // ChecksumUDP 计算 UDP 校验和
 func ChecksumUDP(srcIP, dstIP net.IP, payload []byte) uint16 {
-	// 伪头部
 	pseudo := make([]byte, 12+len(payload))
 	copy(pseudo[0:4], srcIP.To4())
 	copy(pseudo[4:8], dstIP.To4())
 	pseudo[8] = 0
-	pseudo[9] = 17 // UDP
+	pseudo[9] = 17
 	binary.BigEndian.PutUint16(pseudo[10:12], uint16(len(payload)))
 	copy(pseudo[12:], payload)
 	return checksum(pseudo)

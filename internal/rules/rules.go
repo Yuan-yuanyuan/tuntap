@@ -180,6 +180,11 @@ func (e *Engine) MatchDomain(domain string) Action {
 	return e.finalAction
 }
 
+// FinalAction 返回兜底动作（用于判断是否命中了具体规则）
+func (e *Engine) FinalAction() Action {
+	return e.finalAction
+}
+
 // MatchAddr 根据 host:port 匹配（host 可以是 IP 或域名）
 func (e *Engine) MatchAddr(host string) Action {
 	if ip := net.ParseIP(host); ip != nil {

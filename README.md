@@ -45,7 +45,7 @@ proxy:
     - cloud.example.com
 
 dns:
-  listen: 127.0.0.1:5353
+  listen: 127.0.0.1:15353
   servers:
     - 8.8.8.8
     - 114.114.114.114

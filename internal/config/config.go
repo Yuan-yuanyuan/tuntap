@@ -1,19 +1,22 @@
 package config
 
 import (
+	"bufio"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
 )
 
 type Config struct {
-	TUN   TUNConfig   `yaml:"tun"`
-	Proxy ProxyConfig `yaml:"proxy"`
-	Rules []string    `yaml:"rules"`
-	DNS   DNSConfig   `yaml:"dns"`
-	Log   LogConfig   `yaml:"log"`
+	TUN       TUNConfig   `yaml:"tun"`
+	Proxy     ProxyConfig `yaml:"proxy"`
+	Rules     []string    `yaml:"rules"`
+	RuleFiles []string    `yaml:"rule_files"` // 规则文件路径，每行一条规则，支持 # 注释
+	DNS       DNSConfig   `yaml:"dns"`
+	Log       LogConfig   `yaml:"log"`
 }
 
 type TUNConfig struct {
@@ -51,7 +54,40 @@ func Load(path string) (*Config, error) {
 		return nil, fmt.Errorf("parse config: %w", err)
 	}
 	cfg.setDefaults()
+
+	// 加载规则文件，追加到 Rules 列表
+	configDir := filepath.Dir(path)
+	for _, rf := range cfg.RuleFiles {
+		if !filepath.IsAbs(rf) {
+			rf = filepath.Join(configDir, rf)
+		}
+		lines, err := loadRuleFile(rf)
+		if err != nil {
+			return nil, fmt.Errorf("load rule_file %s: %w", rf, err)
+		}
+		cfg.Rules = append(cfg.Rules, lines...)
+	}
+
 	return cfg, nil
+}
+
+// loadRuleFile 读取规则文件，每行一条规则，# 开头为注释
+func loadRuleFile(path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var rules []string
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		rules = append(rules, line)
+	}
+	return rules, scanner.Err()
 }
 
 func (c *Config) setDefaults() {
@@ -65,7 +101,7 @@ func (c *Config) setDefaults() {
 		c.TUN.MTU = 1500
 	}
 	if c.DNS.Listen == "" {
-		c.DNS.Listen = "127.0.0.1:5353"
+		c.DNS.Listen = "127.0.0.1:15353"
 	}
 	if len(c.DNS.Servers) == 0 {
 		c.DNS.Servers = []string{"8.8.8.8:53", "1.1.1.1:53"}

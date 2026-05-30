@@ -266,95 +266,33 @@ func (d *Device) configureInterface() error {
 		}
 	}
 
-	// 添加 TUN 路由，覆盖所有公网 IP，排除以下网段：
-	// 127.0.0.0/8  loopback
-	// 10.0.0.0/8   私有网段
-	// 172.16.0.0/12 私有网段
-	// 192.168.0.0/16 私有网段
+	// fake-ip 模式：TUN 路由只覆盖 198.18.0.0/15（fake-ip 段）
+	// 所有域名 DNS 返回这个段的假 IP，真实公网流量不进 TUN，直连/代理都不会有回包路由问题
+	// 全量路由模式：添加覆盖所有公网 IP 的路由，排除私有网段
+	// 直连流量绑定物理网卡 IP，回包走物理网卡，不进 TUN
 	tunRoutes := []struct{ dst, mask string }{
-		// 0.0.0.0/8 - 9.255.255.255（排除 10.0.0.0/8）
-		{"0.0.0.0", "255.0.0.0"},     // 0.x.x.x
-		{"1.0.0.0", "255.0.0.0"},     // 1.x.x.x
-		{"2.0.0.0", "254.0.0.0"},     // 2-3.x.x.x
-		{"4.0.0.0", "252.0.0.0"},     // 4-7.x.x.x
-		{"8.0.0.0", "254.0.0.0"},     // 8-9.x.x.x
-		// 10.0.0.0/8 跳过（私有网段）
-		{"11.0.0.0", "255.0.0.0"},    // 11.x.x.x
-		{"12.0.0.0", "252.0.0.0"},    // 12-15.x.x.x
-		{"16.0.0.0", "240.0.0.0"},    // 16-31.x.x.x
-		{"32.0.0.0", "224.0.0.0"},    // 32-63.x.x.x
-		{"64.0.0.0", "224.0.0.0"},    // 64-95.x.x.x
-		{"96.0.0.0", "240.0.0.0"},    // 96-111.x.x.x
-		{"112.0.0.0", "248.0.0.0"},   // 112-119.x.x.x
-		{"120.0.0.0", "252.0.0.0"},   // 120-123.x.x.x
-		{"124.0.0.0", "254.0.0.0"},   // 124-125.x.x.x
-		{"126.0.0.0", "255.0.0.0"},   // 126.x.x.x
-		// 127.0.0.0/8 跳过（loopback）
-		{"128.0.0.0", "255.0.0.0"},   // 128.x.x.x
-		{"129.0.0.0", "255.0.0.0"},   // 129.x.x.x
-		{"130.0.0.0", "254.0.0.0"},   // 130-131.x.x.x
-		{"132.0.0.0", "252.0.0.0"},   // 132-135.x.x.x
-		{"136.0.0.0", "248.0.0.0"},   // 136-143.x.x.x
-		{"144.0.0.0", "240.0.0.0"},   // 144-159.x.x.x
-		{"160.0.0.0", "248.0.0.0"},   // 160-167.x.x.x
-		{"168.0.0.0", "255.0.0.0"},   // 168.x.x.x
-		// 169.0.0.0/255.0.0.0 拆分，排除 169.254.0.0/16（link-local，AWS/Azure metadata 等）
-		{"169.0.0.0", "255.254.0.0"}, // 169.0-1.x.x
-		{"169.2.0.0", "255.254.0.0"}, // 169.2-3.x.x
-		{"169.4.0.0", "255.252.0.0"}, // 169.4-7.x.x
-		{"169.8.0.0", "255.248.0.0"}, // 169.8-15.x.x
-		{"169.16.0.0", "255.240.0.0"},// 169.16-31.x.x
-		{"169.32.0.0", "255.224.0.0"},// 169.32-63.x.x
-		{"169.64.0.0", "255.192.0.0"},// 169.64-127.x.x
-		{"169.128.0.0", "255.128.0.0"},// 169.128-253.x.x（169.254 跳过）
-		// 169.254.0.0/16 跳过（link-local）
-		{"169.255.0.0", "255.255.0.0"},// 169.255.x.x
-		{"170.0.0.0", "254.0.0.0"},   // 170-171.x.x.x
-		// 172.16.0.0/12 跳过（私有网段 172.16-31.x.x）
-		{"172.0.0.0", "255.240.0.0"}, // 172.0-15.x.x
-		{"172.32.0.0", "255.224.0.0"},// 172.32-63.x.x
-		{"172.64.0.0", "255.192.0.0"},// 172.64-127.x.x
-		{"172.128.0.0", "255.128.0.0"},// 172.128-255.x.x
-		{"173.0.0.0", "255.0.0.0"},   // 173.x.x.x
-		{"174.0.0.0", "254.0.0.0"},   // 174-175.x.x.x
-		{"176.0.0.0", "248.0.0.0"},   // 176-183.x.x.x
-		{"184.0.0.0", "248.0.0.0"},   // 184-191.x.x.x
-		// 192.0.0.0/8 拆分，排除 192.168.0.0/16
-		{"192.0.0.0", "255.255.0.0"}, // 192.0.x.x
-		{"192.1.0.0", "255.255.0.0"}, // 192.1.x.x
-		{"192.2.0.0", "255.254.0.0"}, // 192.2-3.x.x
-		{"192.4.0.0", "255.252.0.0"}, // 192.4-7.x.x
-		{"192.8.0.0", "255.248.0.0"}, // 192.8-15.x.x
-		{"192.16.0.0", "255.240.0.0"},// 192.16-31.x.x
-		{"192.32.0.0", "255.224.0.0"},// 192.32-63.x.x
-		{"192.64.0.0", "255.192.0.0"},// 192.64-127.x.x
-		{"192.128.0.0", "255.128.0.0"},// 192.128-255.x.x（含192.169-255，跳过192.168）
-		// 192.168.0.0/16 跳过（私有网段）
-		{"193.0.0.0", "255.0.0.0"},   // 193.x.x.x
-		{"194.0.0.0", "254.0.0.0"},   // 194-195.x.x.x
-		{"196.0.0.0", "252.0.0.0"},   // 196-199.x.x.x
-		{"200.0.0.0", "252.0.0.0"},   // 200-203.x.x.x
-		{"204.0.0.0", "252.0.0.0"},   // 204-207.x.x.x
-		{"208.0.0.0", "248.0.0.0"},   // 208-215.x.x.x
-		{"216.0.0.0", "248.0.0.0"},   // 216-223.x.x.x
-		// 224+ 组播/保留，不需要走 TUN
+		{"0.0.0.0", "128.0.0.0"},      // 0.0.0.0/1
+		{"128.0.0.0", "192.0.0.0"},    // 128.0.0.0/2
+		{"192.0.0.0", "224.0.0.0"},    // 192.0.0.0/3
+		{"224.0.0.0", "240.0.0.0"},    // 224.0.0.0/4 (组播，实际不需要，但保持完整)
 	}
 	for _, r := range tunRoutes {
-		routeOut, routeErr := exec.Command("route", "add", r.dst, "mask", r.mask, ip.String(), "metric", "1", "if", ifaceIdx).CombinedOutput()
-		if routeErr != nil {
-			log.Printf("[tun] add route %s/%s failed: %v (%s)", r.dst, r.mask, routeErr, routeOut)
-		}
+		exec.Command("route", "add", r.dst, "mask", r.mask,
+			ip.String(), "metric", "1", "if", ifaceIdx).CombinedOutput()
 	}
-	log.Printf("[tun] routes added via interface %s (idx=%s)", d.cfg.Name, ifaceIdx)
+	log.Printf("[tun] full-route mode: added %d routes", len(tunRoutes))
 	log.Printf("[tun] interface configured: IP=%s, DNS=%s", d.cfg.IP, dnsIP)
 
-	// 使用传入的 directDialer（已绑定物理网卡 IP），确保 DIRECT 流量不走 TUN
-	if d.cfg.DirectDialer != nil {
-		d.directDialer = d.cfg.DirectDialer
-	} else {
-		d.directDialer = &net.Dialer{Timeout: 10 * time.Second}
-		log.Printf("[tun] warning: no directDialer provided, DIRECT may loop")
+	// 全量路由模式：直连流量绑定物理网卡 IP，回包走物理网卡，不进 TUN
+	physicalIP := d.cfg.PhysicalIfaceIP
+	if physicalIP == "" {
+		_, physicalIP = getDefaultGateway()
 	}
+	d.directDialer = &net.Dialer{
+		Timeout:   10 * time.Second,
+		LocalAddr: &net.TCPAddr{IP: net.ParseIP(physicalIP)},
+	}
+	log.Printf("[tun] direct dialer bound to physical IP: %s", physicalIP)
 	return nil
 }
 
@@ -370,62 +308,15 @@ func (d *Device) CleanupRoutes() {
 		return
 	}
 	gw := ip.String()
-	// 删除所有 TUN 路由（与 configureInterface 里的路由列表保持一致）
-	tunRoutes := []struct{ dst, mask string }{
-		{"0.0.0.0", "255.0.0.0"},
-		{"1.0.0.0", "255.0.0.0"},
-		{"2.0.0.0", "254.0.0.0"},
-		{"4.0.0.0", "252.0.0.0"},
-		{"8.0.0.0", "254.0.0.0"},
-		{"11.0.0.0", "255.0.0.0"},
-		{"12.0.0.0", "252.0.0.0"},
-		{"16.0.0.0", "240.0.0.0"},
-		{"32.0.0.0", "224.0.0.0"},
-		{"64.0.0.0", "224.0.0.0"},
-		{"96.0.0.0", "240.0.0.0"},
-		{"112.0.0.0", "248.0.0.0"},
-		{"120.0.0.0", "252.0.0.0"},
-		{"124.0.0.0", "254.0.0.0"},
-		{"126.0.0.0", "255.0.0.0"},
-		{"128.0.0.0", "255.0.0.0"},
-		{"129.0.0.0", "255.0.0.0"},
-		{"130.0.0.0", "254.0.0.0"},
-		{"132.0.0.0", "252.0.0.0"},
-		{"136.0.0.0", "248.0.0.0"},
-		{"144.0.0.0", "240.0.0.0"},
-		{"160.0.0.0", "248.0.0.0"},
-		{"168.0.0.0", "255.0.0.0"},
-		{"169.0.0.0", "255.0.0.0"},
-		{"170.0.0.0", "254.0.0.0"},
-		{"172.0.0.0", "255.240.0.0"},
-		{"172.32.0.0", "255.224.0.0"},
-		{"172.64.0.0", "255.192.0.0"},
-		{"172.128.0.0", "255.128.0.0"},
-		{"173.0.0.0", "255.0.0.0"},
-		{"174.0.0.0", "254.0.0.0"},
-		{"176.0.0.0", "248.0.0.0"},
-		{"184.0.0.0", "248.0.0.0"},
-		{"192.0.0.0", "255.255.0.0"},
-		{"192.1.0.0", "255.255.0.0"},
-		{"192.2.0.0", "255.254.0.0"},
-		{"192.4.0.0", "255.252.0.0"},
-		{"192.8.0.0", "255.248.0.0"},
-		{"192.16.0.0", "255.240.0.0"},
-		{"192.32.0.0", "255.224.0.0"},
-		{"192.64.0.0", "255.192.0.0"},
-		{"192.128.0.0", "255.128.0.0"},
-		{"193.0.0.0", "255.0.0.0"},
-		{"194.0.0.0", "254.0.0.0"},
-		{"196.0.0.0", "252.0.0.0"},
-		{"200.0.0.0", "252.0.0.0"},
-		{"204.0.0.0", "252.0.0.0"},
-		{"208.0.0.0", "248.0.0.0"},
-		{"216.0.0.0", "248.0.0.0"},
+	// 删除全量路由
+	for _, r := range []struct{ dst, mask string }{
+		{"0.0.0.0", "128.0.0.0"},
+		{"128.0.0.0", "192.0.0.0"},
+		{"192.0.0.0", "224.0.0.0"},
+		{"224.0.0.0", "240.0.0.0"},
+	} {
+		exec.Command("route", "delete", r.dst, "mask", r.mask, gw).CombinedOutput()
 	}
-	for _, r := range tunRoutes {
-		exec.Command("route", "delete", r.dst, "mask", r.mask, gw, "if", d.tunIfaceIdx).CombinedOutput()
-	}
-	// 删除代理 host route
 	if d.cfg.ProxyIP != "" {
 		exec.Command("route", "delete", d.cfg.ProxyIP, "mask", "255.255.255.255").CombinedOutput()
 	}
@@ -493,12 +384,12 @@ func (d *Device) initNetstack() error {
 		return fmt.Errorf("create NIC: %v", tcpErr)
 	}
 
-	// 添加 IP 地址
+	// 添加 TUN IP 地址，PrefixLen=0 让 gVisor 接受所有目标 IP（混杂模式）
 	protoAddr := tcpip.ProtocolAddress{
 		Protocol: ipv4.ProtocolNumber,
 		AddressWithPrefix: tcpip.AddressWithPrefix{
 			Address:   tcpip.AddrFromSlice(d.tunIP.To4()),
-			PrefixLen: 0, // 接受所有目标 IP
+			PrefixLen: 0,
 		},
 	}
 	if tcpErr := s.AddProtocolAddress(nicID, protoAddr, stack.AddressProperties{}); tcpErr != nil {
@@ -545,6 +436,22 @@ func (d *Device) readLoop(ctx context.Context) {
 		data := make([]byte, len(pkt))
 		copy(data, pkt)
 		d.session.ReleaseReceivePacket(pkt)
+
+		// 诊断日志：记录所有进入 TUN 的包
+		if len(data) > 20 {
+			proto := data[9]
+			srcIP := net.IP(data[12:16]).String()
+			dstIP := net.IP(data[16:20]).String()
+			if proto == 6 { // TCP
+				dstPort := uint16(data[22])<<8 | uint16(data[23])
+				log.Printf("[tun] readLoop: TCP %s -> %s:%d len=%d", srcIP, dstIP, dstPort, len(data))
+			} else if proto == 17 { // UDP
+				dstPort := uint16(data[22])<<8 | uint16(data[23])
+				if dstPort == 53 {
+					log.Printf("[tun] readLoop: UDP/53 %s -> %s len=%d", srcIP, dstIP, len(data))
+				}
+			}
+		}
 
 		// 喂给 netstack
 		pkb := stack.NewPacketBuffer(stack.PacketBufferOptions{
@@ -633,28 +540,43 @@ func (d *Device) handleTCPConn(ctx context.Context, conn net.Conn, reqDetails st
 		displayHost = h
 	}
 
-	// 规则匹配
+	// DNS 缓存未命中时，对 443 端口尝试 SNI 嗅探
+	var sniPeek []byte
+	if displayHost == dstIP && dstPort == 443 {
+		if sni, peek, err := peekSNI(conn); err == nil && sni != "" {
+			displayHost = sni
+			sniPeek = peek
+			// 顺便缓存 IP→域名
+			d.dnsServ.Pool().StoreMapping(dstIP, sni)
+		} else if peek != nil {
+			sniPeek = peek
+		}
+	}
+
+	// 规则匹配：先用域名匹配，再用 IP 匹配，取更严格的结果
+	// 这样 DOMAIN-SUFFIX 规则即使 DNS 缓存没命中，也能通过反向解析补救
 	action := d.rules.MatchAddr(displayHost)
 
-	srcIP := reqDetails.RemoteAddress.String()
-	srcPort := reqDetails.RemotePort
-
-	// 如果来源 IP 是物理网卡 IP（即 v2ray 的 SendThrough 出站流量），强制 DIRECT
-	// 防止 v2ray 出站 -> TUN 拦截 -> 再发给 v2ray 的死循环
-	if d.directDialer != nil && d.directDialer.LocalAddr != nil {
-		if tcpAddr, ok := d.directDialer.LocalAddr.(*net.TCPAddr); ok {
-			if tcpAddr.IP.String() == srcIP {
-				action = rules.ActionDirect
-				log.Printf("[tun] TCP %s:%d -> %s:%d [%s] action=DIRECT (physical NIC src, bypass loop)",
-					srcIP, srcPort, dstIP, dstPort, displayHost)
+	// 如果域名匹配走了 FINAL（即没有命中任何域名规则），且 displayHost 还是 IP
+	// 尝试反向 DNS 解析补一次域名，避免因 DNS 缓存未命中导致直连规则失效
+	if displayHost == dstIP {
+		if names, err := net.LookupAddr(dstIP); err == nil && len(names) > 0 {
+			// LookupAddr 返回的域名带尾点，去掉
+			rdnsHost := strings.TrimSuffix(names[0], ".")
+			rdnsAction := d.rules.MatchAddr(rdnsHost)
+			// 如果反向解析的域名命中了更具体的规则（非 FINAL），用它
+			if rdnsAction != d.rules.FinalAction() {
+				action = rdnsAction
+				displayHost = rdnsHost
 			}
 		}
 	}
 
-	if action != rules.ActionDirect {
-		log.Printf("[tun] TCP %s:%d -> %s:%d [%s] action=%s",
-			srcIP, srcPort, dstIP, dstPort, displayHost, action)
-	}
+	srcIP := reqDetails.RemoteAddress.String()
+	srcPort := reqDetails.RemotePort
+
+	log.Printf("[tun] TCP %s:%d -> %s:%d [%s] action=%s",
+		srcIP, srcPort, dstIP, dstPort, displayHost, action)
 
 	switch action {
 	case rules.ActionBlock:
@@ -673,10 +595,21 @@ func (d *Device) handleTCPConn(ctx context.Context, conn net.Conn, reqDetails st
 			return
 		}
 		defer remote.Close()
-		relay(ctx, conn, remote)
+		// SNI 嗅探读了部分字节，relay 时拼回客户端读流
+		if len(sniPeek) > 0 {
+			relayWithPeek(ctx, conn, remote, sniPeek)
+		} else {
+			relay(ctx, conn, remote)
+		}
 
 	case rules.ActionProxy:
-		target := fmt.Sprintf("%s:%d", displayHost, dstPort)
+		proxyHost := displayHost
+		if proxyHost == dstIP {
+			if names, err := net.LookupAddr(dstIP); err == nil && len(names) > 0 {
+				proxyHost = strings.TrimSuffix(names[0], ".")
+			}
+		}
+		target := fmt.Sprintf("%s:%d", proxyHost, dstPort)
 		ctx2, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		remote, err := d.proxyDlr.Dial(ctx2, "tcp", target)
@@ -685,25 +618,25 @@ func (d *Device) handleTCPConn(ctx context.Context, conn net.Conn, reqDetails st
 			return
 		}
 		defer remote.Close()
-		relay(ctx, conn, remote)
+		// SNI 嗅探读了部分字节，relay 时拼回客户端读流
+		if len(sniPeek) > 0 {
+			relayWithPeek(ctx, conn, remote, sniPeek)
+		} else {
+			relay(ctx, conn, remote)
+		}
 	}
 }
 
-// handleUDP 监听 netstack 的 UDP（主要处理 DNS）
+// handleUDP 监听 127.0.0.1:53，拦截系统 DNS 查询，做真实解析并缓存 IP→域名 映射
 func (d *Device) handleUDP(ctx context.Context) {
-	// 监听 UDP 53
-	conn, err := gonet.DialUDP(d.ns,
-		&tcpip.FullAddress{NIC: nicID, Port: 53},
-		nil,
-		ipv4.ProtocolNumber,
-	)
+	pc, err := net.ListenPacket("udp4", "127.0.0.1:53")
 	if err != nil {
 		log.Printf("[tun] UDP/53 listen failed: %v", err)
 		return
 	}
-	defer conn.Close()
+	defer pc.Close()
 
-	log.Printf("[tun] UDP/53 handler started")
+	log.Printf("[tun] UDP/53 handler started on %s", pc.LocalAddr())
 	buf := make([]byte, 4096)
 	for {
 		select {
@@ -712,48 +645,16 @@ func (d *Device) handleUDP(ctx context.Context) {
 		default:
 		}
 
-		conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
-		n, addr, err := conn.ReadFrom(buf)
+		pc.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		n, addr, err := pc.ReadFrom(buf)
 		if err != nil {
 			continue
 		}
-
+		log.Printf("[tun] UDP/53 got %d bytes from %s", n, addr)
 		query := make([]byte, n)
 		copy(query, buf[:n])
-		go d.handleDNSQuery(ctx, conn, addr, query)
+		go d.dnsServ.ServeQuery(ctx, pc, addr, query)
 	}
-}
-
-func (d *Device) handleDNSQuery(ctx context.Context, conn net.PacketConn, addr net.Addr, query []byte) {
-	domain := extractDNSDomain(query)
-	if domain == "" {
-		return
-	}
-
-	action := d.rules.MatchDomain(domain)
-	var ips []net.IP
-
-	if action == rules.ActionBlock {
-		ips = nil
-	} else {
-		ctx2, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		var err error
-		ips, err = d.resolver.Resolve(ctx2, domain)
-		if err != nil {
-			return
-		}
-		// 记录 IP -> 域名（写入 dns.Server 的 ipToHost map）
-		for _, ip := range ips {
-			d.dnsServ.StoreMapping(ip.String(), domain)
-		}
-	}
-
-	resp, err := dns.BuildDNSResponse(query, ips)
-	if err != nil {
-		return
-	}
-	conn.WriteTo(resp, addr)
 }
 
 // relay 双向转发，ctx 取消时强制关闭连接
@@ -776,26 +677,28 @@ func relay(ctx context.Context, a, b net.Conn) {
 	<-done
 }
 
-// extractDNSDomain 从 DNS 查询包中提取域名
-func extractDNSDomain(payload []byte) string {
-	if len(payload) < 12 {
-		return ""
-	}
-	pos := 12
-	var labels []string
-	for pos < len(payload) {
-		length := int(payload[pos])
-		if length == 0 {
-			break
+// relayWithPeek 与 relay 相同，但先把 peek 字节发给 b，再双向转发
+// 用于 SNI 嗅探后：peek 是从 a（客户端）读出的字节，需要先转发给 b（远端）
+func relayWithPeek(ctx context.Context, a, b net.Conn, peek []byte) {
+	go func() {
+		<-ctx.Done()
+		a.Close()
+		b.Close()
+	}()
+	done := make(chan struct{}, 2)
+	go func() {
+		io.Copy(a, b)
+		done <- struct{}{}
+	}()
+	go func() {
+		// 先把 peek 字节写给 b，再继续转发 a 的后续数据
+		if len(peek) > 0 {
+			b.Write(peek)
 		}
-		pos++
-		if pos+length > len(payload) {
-			return ""
-		}
-		labels = append(labels, string(payload[pos:pos+length]))
-		pos += length
-	}
-	return strings.Join(labels, ".")
+		io.Copy(b, a)
+		done <- struct{}{}
+	}()
+	<-done
 }
 
 // checkWintunDLL 预检查 wintun.dll 是否存在
@@ -851,4 +754,72 @@ func addIPAddress(ifaceIndex uint32, ip net.IP, mask net.IP) error {
 		return fmt.Errorf("AddIPAddress failed: error code %d", ret)
 	}
 	return nil
+}
+
+// peekSNI 从 TLS ClientHello 中提取 SNI，返回 (sni, 已读字节, error)
+// 已读字节必须拼回连接前端，否则 TLS 握手会失败
+func peekSNI(conn net.Conn) (string, []byte, error) {
+	conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	defer conn.SetReadDeadline(time.Time{})
+
+	buf := make([]byte, 1024)
+	n, err := conn.Read(buf)
+	if n == 0 {
+		return "", nil, err
+	}
+	peek := buf[:n]
+
+	// TLS ClientHello: ContentType=0x16, Version>=0x0301, Handshake=0x01
+	if n < 5 || peek[0] != 0x16 || peek[1] < 0x03 {
+		return "", peek, nil
+	}
+
+	// 跳过 TLS record header (5 bytes) + Handshake header (4 bytes) + client_version (2) + random (32) + session_id_len (1)
+	pos := 5 + 4 + 2 + 32
+	if pos >= n {
+		return "", peek, nil
+	}
+	sessionIDLen := int(peek[pos])
+	pos += 1 + sessionIDLen
+
+	// cipher_suites_length
+	if pos+2 > n {
+		return "", peek, nil
+	}
+	cipherLen := int(peek[pos])<<8 | int(peek[pos+1])
+	pos += 2 + cipherLen
+
+	// compression_methods_length
+	if pos+1 > n {
+		return "", peek, nil
+	}
+	compLen := int(peek[pos])
+	pos += 1 + compLen
+
+	// extensions_length
+	if pos+2 > n {
+		return "", peek, nil
+	}
+	extLen := int(peek[pos])<<8 | int(peek[pos+1])
+	pos += 2
+	end := pos + extLen
+
+	for pos+4 <= end && pos+4 <= n {
+		extType := int(peek[pos])<<8 | int(peek[pos+1])
+		extDataLen := int(peek[pos+2])<<8 | int(peek[pos+3])
+		pos += 4
+		if extType == 0x0000 { // SNI extension
+			// server_name_list_length (2) + name_type (1) + name_length (2)
+			if pos+5 > n {
+				break
+			}
+			nameLen := int(peek[pos+3])<<8 | int(peek[pos+4])
+			if pos+5+nameLen > n {
+				break
+			}
+			return string(peek[pos+5 : pos+5+nameLen]), peek, nil
+		}
+		pos += extDataLen
+	}
+	return "", peek, nil
 }
